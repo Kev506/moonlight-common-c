@@ -43,6 +43,7 @@ static int frameType;
 static uint16_t lastPacketPayloadLength;
 static bool strictIdrFrameWait;
 static uint64_t syntheticPtsBaseUs;
+static bool loggedWaiting;
 static uint16_t frameHostProcessingLatency;
 static uint64_t firstPacketReceiveTimeUs;
 static uint64_t firstPacketPresentationTime;
@@ -108,6 +109,7 @@ void initializeVideoDepacketizer(int pktSize) {
     lastPacketPayloadLength = 0;
     dropStatePending = false;
     consecutiveFrameDrops = 0;
+    loggedWaiting = false;
     atomic_store_explicit(&idrFrameProcessed, false, memory_order_relaxed);
 #ifdef LC_FUZZING
     // Fuzzing can feed arbitrary out-of-order frame numbers, so always require
@@ -590,6 +592,8 @@ static void reassembleFrame(int frameNumber, bool frameIsLTR) {
 
             // Notify the control connection
             connectionReceivedCompleteFrame(frameNumber, frameIsLTR);
+
+            loggedWaiting = false;
         }
         else {
             // The queued decode-unit allocation failed. Do not keep this
@@ -752,6 +756,7 @@ static bool processAvcHevcRtpPayloadSlow(PBUFFER_DESC currentPos, PLENTRY_INTERN
             // No longer waiting for an IDR frame
             waitingForIdrFrame = false;
             waitingForRefInvalFrame = false;
+            loggedWaiting = false;
 
             // Cancel any pending IDR frame request
             waitingForNextSuccessfulFrame = false;
@@ -962,6 +967,7 @@ static void processRtpPayloadLocked(PNV_VIDEO_PACKET videoPacket, int length,
                 if (!(NegotiatedVideoFormat & (VIDEO_FORMAT_MASK_H264 | VIDEO_FORMAT_MASK_H265))) {
                     waitingForIdrFrame = false;
                     waitingForNextSuccessfulFrame = false;
+                    loggedWaiting = false;
                     frameType = FRAME_TYPE_IDR;
                 }
                 // Fall-through
@@ -973,6 +979,7 @@ static void processRtpPayloadLocked(PNV_VIDEO_PACKET videoPacket, int length,
                             currentPos.data[currentPos.offset + 3] == 5 ? "P" : "I");
                     waitingForRefInvalFrame = false;
                     waitingForNextSuccessfulFrame = false;
+                    loggedWaiting = false;
                 }
                 break;
             case 104: // Sunshine hardcoded header
@@ -1166,7 +1173,10 @@ static void processRtpPayloadLocked(PNV_VIDEO_PACKET videoPacket, int length,
         if (waitingForIdrFrame || waitingForRefInvalFrame) {
             // IDR wait takes priority over RFI wait (and an IDR frame will satisfy both)
             if (waitingForIdrFrame) {
-                Limelog("Waiting for IDR frame\n");
+                 if (!loggedWaiting) {
+                    Limelog("Waiting for IDR frame\n");
+                    loggedWaiting = true;
+                }
 
                 // We wait for the first fully received frame after a loss to approximate
                 // detection of the recovery of the network. Requesting an IDR frame while
@@ -1178,7 +1188,10 @@ static void processRtpPayloadLocked(PNV_VIDEO_PACKET videoPacket, int length,
             else {
                 // If we need an RFI frame first, then drop this frame
                 // and update the reference frame invalidation window.
-                Limelog("Waiting for RFI frame\n");
+                if (!loggedWaiting) {
+                  Limelog("Waiting for IDR frame\n");
+                  loggedWaiting = true;
+                 }
                 connectionDetectedFrameLoss(startFrameNumber, frameIndex);
             }
 
