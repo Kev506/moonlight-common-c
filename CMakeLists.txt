@@ -1,5 +1,4 @@
-
-cmake_minimum_required(VERSION 3.1...4.0)
+cmake_minimum_required(VERSION 4.4.5)
 project(moonlight-common-c LANGUAGES C)
 
 string(TOUPPER "x${CMAKE_BUILD_TYPE}" BUILD_TYPE)
